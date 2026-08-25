@@ -1,0 +1,75 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: cogniguard-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: cogniguard
+      POSTGRES_PASSWORD: cogniguard_secret_password
+      POSTGRES_DB: cogniguard_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./init-db/01-init-pgvector.sql:/docker-entrypoint-initdb.d/01-init-pgvector.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cogniguard -d cogniguard_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - cogniguard-net
+
+  redis:
+    image: redis:7-alpine
+    container_name: cogniguard-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+    command: ["redis-server", "--appendonly", "yes"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - cogniguard-net
+
+  backend:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    container_name: cogniguard-backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql+asyncpg://cogniguard:cogniguard_secret_password@postgres:5432/cogniguard_db
+      REDIS_URL: redis://redis:6379/0
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      EMBEDDING_MODEL: BAAI/bge-small-en-v1.5
+      RERANKER_MODEL: BAAI/bge-reranker-base
+      ENVIRONMENT: development
+    volumes:
+      - ../backend/app:/app/app
+    networks:
+      - cogniguard-net
+
+volumes:
+  pgdata:
+    driver: local
+  redisdata:
+    driver: local
+
+networks:
+  cogniguard-net:
+    driver: bridge
